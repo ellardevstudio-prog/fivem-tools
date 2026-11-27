@@ -1,0 +1,73 @@
+# Announces a published release in the Discord channels of its program (Russian and English), pinging the program's role.
+# Tag prefix -> program: cpb-v*, viewer-v*, tattoo-v*. Webhook URLs live in repository secrets DISCORD_<PROGRAM>_<RU|EN>
+# (set them with Tools/Release/set-discord-webhooks.ps1). Run it by hand ("Run workflow") to announce an older release.
+name: Discord release announcement
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to announce, e.g. cpb-v1.4.15"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  announce:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Post to Discord
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          HOOK_CPB_RU: ${{ secrets.DISCORD_CPB_RU }}
+          HOOK_CPB_EN: ${{ secrets.DISCORD_CPB_EN }}
+          HOOK_VIEWER_RU: ${{ secrets.DISCORD_VIEWER_RU }}
+          HOOK_VIEWER_EN: ${{ secrets.DISCORD_VIEWER_EN }}
+          HOOK_TATTOO_RU: ${{ secrets.DISCORD_TATTOO_RU }}
+          HOOK_TATTOO_EN: ${{ secrets.DISCORD_TATTOO_EN }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            gh api "repos/$GITHUB_REPOSITORY/releases/tags/$INPUT_TAG" > rel.json
+          else
+            jq '.release' "$GITHUB_EVENT_PATH" > rel.json
+          fi
+          TAG=$(jq -r '.tag_name' rel.json)
+          case "$TAG" in
+            cpb-v*)    ROLE=1575849145435037706; COLOR=10937249; RU="$HOOK_CPB_RU";    EN="$HOOK_CPB_EN" ;;
+            viewer-v*) ROLE=1575849223830904975; COLOR=13346551; RU="$HOOK_VIEWER_RU"; EN="$HOOK_VIEWER_EN" ;;
+            tattoo-v*) ROLE=1575849282370801704; COLOR=16106215; RU="$HOOK_TATTOO_RU"; EN="$HOOK_TATTOO_EN" ;;
+            *) echo "Tag $TAG belongs to no program, nothing to announce"; exit 0 ;;
+          esac
+          AVATAR="https://raw.githubusercontent.com/$GITHUB_REPOSITORY/main/mark.png"
+
+          post() { # $1 webhook URL, $2 lead line, $3 download word, $4 channel label
+            if [ -z "$1" ]; then echo "::warning::No webhook for $TAG ($4), skipped"; return 0; fi
+            jq -n --slurpfile r rel.json --arg role "$ROLE" --arg lead "$2" --arg dl "$3" \
+                  --argjson color "$COLOR" --arg avatar "$AVATAR" '
+              ($r[0]) as $rel |
+              {
+                username: "Ellar.DevStudio Releases",
+                avatar_url: $avatar,
+                content: ("<@&" + $role + "> " + $lead),
+                allowed_mentions: { roles: [$role] },
+                embeds: [{
+                  title: $rel.name,
+                  url: $rel.html_url,
+                  color: $color,
+                  description: (($rel.body // "") | if length > 3800 then .[0:3800] + "…" else . end),
+                  fields: [ $rel.assets[]? | { name: ("⬇️ " + .name), value: ("[" + $dl + "](" + .browser_download_url + ")"), inline: false } ],
+                  footer: { text: "Ellar.DevStudio" },
+                  timestamp: $rel.published_at
+                }]
+              }' > payload.json
+            curl -fsS -H "Content-Type: application/json" -d @payload.json "$1" > /dev/null
+            echo "Announced $TAG ($4)"
+          }
+
+          post "$RU" "Вышла новая версия!" "Скачать" "RU"
+          post "$EN" "A new version is out!" "Download" "EN"
